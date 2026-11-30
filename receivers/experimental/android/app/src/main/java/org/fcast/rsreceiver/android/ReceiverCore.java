@@ -38,7 +38,7 @@ import java.util.regex.Pattern;
 /// The receiver's process-level half: discovery, the network sweep, the
 /// locks, the media session, audio focus and bringing a cast forward. Lives
 /// as long as the process, whichever of the activity and ReceiverService
-/// started it, so the receiver outlives its UI (ANDROID-BOOT-START-PLAN.md).
+/// started it, so the receiver outlives its UI.
 /// Main thread unless a method says otherwise; native calls the static
 /// methods below from any thread.
 public final class ReceiverCore {

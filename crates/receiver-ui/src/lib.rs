@@ -661,7 +661,7 @@ fn android_end_process(code: i32) -> ! {
 }
 
 /// Starts the receiver once per process: the application, gst and the
-/// player's sinks. It owns no window, UIs attach to it (ANDROID-BOOT-START-PLAN.md).
+/// player's sinks. It owns no window, UIs attach to it.
 #[cfg(target_os = "android")]
 fn start_core(
     platform_event_rx: mpsc::UnboundedReceiver<Message>,

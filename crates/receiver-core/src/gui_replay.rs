@@ -1,6 +1,6 @@
 //! The last value of every piece of state the GUI command stream sets, so a
-//! UI attaching to a running core (android, ANDROID-BOOT-START-PLAN.md
-//! section 4) is caught up in one burst instead of showing defaults.
+//! UI attaching to a running core (android) is caught up in one burst instead
+//! of showing defaults.
 
 use std::sync::Arc;
 
