@@ -493,37 +493,45 @@ pub fn run(settings: Settings) -> Result<()> {
         gui::register_callbacks(&ui, msg_tx.clone());
         info!(initialized_in = ?start.elapsed());
 
-        // Without a tray, `run()` quits when the window is closed.
-        #[cfg(any(target_os = "android", not(feature = "systray")))]
-        ui.run()?;
-
-        #[cfg(feature = "systray")]
-        if want_systray {
-            // Tray mode hides on close, except while the port-conflict dialog is
-            // up: the app hasn't committed to running yet, so quit instead.
-            ui.window().on_close_requested({
-                let ui_weak = ui.as_weak();
-                let msg_tx = msg_tx.clone();
-                move || {
-                    let resolving = ui_weak
-                        .upgrade()
-                        .is_some_and(|ui| ui.global::<Bridge>().get_show_port_conflict());
-                    if resolving {
-                        let _ = slint::quit_event_loop();
-                    } else {
-                        // the core keeps the window hidden past the cast's end
-                        msg_tx.send(Message::GuiWindowHidden);
-                    }
-                    slint::CloseRequestResponse::HideWindow
-                }
-            });
-
-            if !no_main_window {
-                ui.show()?;
-            }
-            slint::run_event_loop_until_quit()?;
-        } else {
+        // A failed UI loop (a window the renderer cannot create) still shuts the
+        // core down below: returning under its startup crashed in a driver dlopen.
+        let ui_result = (|| -> std::result::Result<(), slint::PlatformError> {
+            // Without a tray, `run()` quits when the window is closed.
+            #[cfg(any(target_os = "android", not(feature = "systray")))]
             ui.run()?;
+
+            #[cfg(feature = "systray")]
+            if want_systray {
+                // Tray mode hides on close, except while the port-conflict dialog is
+                // up: the app hasn't committed to running yet, so quit instead.
+                ui.window().on_close_requested({
+                    let ui_weak = ui.as_weak();
+                    let msg_tx = msg_tx.clone();
+                    move || {
+                        let resolving = ui_weak
+                            .upgrade()
+                            .is_some_and(|ui| ui.global::<Bridge>().get_show_port_conflict());
+                        if resolving {
+                            let _ = slint::quit_event_loop();
+                        } else {
+                            // the core keeps the window hidden past the cast's end
+                            msg_tx.send(Message::GuiWindowHidden);
+                        }
+                        slint::CloseRequestResponse::HideWindow
+                    }
+                });
+
+                if !no_main_window {
+                    ui.show()?;
+                }
+                slint::run_event_loop_until_quit()?;
+            } else {
+                ui.run()?;
+            }
+            Ok(())
+        })();
+        if let Err(err) = &ui_result {
+            error!(?err, "UI event loop failed");
         }
 
         info!("Shutting down...");
@@ -541,6 +549,7 @@ pub fn run(settings: Settings) -> Result<()> {
                 error!(?err, "Failed to join event loop task");
             }
         });
+        ui_result?;
     } else {
         info!(initialized_in = ?start.elapsed());
         RUNTIME.block_on(async move {
