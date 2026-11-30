@@ -84,6 +84,10 @@ mod android_overlay;
 mod android_ui;
 #[cfg(any(test, target_os = "android"))]
 mod android_insets;
+#[cfg(any(test, target_os = "android"))]
+mod android_renderer_probe;
+#[cfg(target_os = "android")]
+pub use android_renderer_probe::{AdapterSummary, VulkanAdapter, classify_vulkan_adapters};
 #[cfg(target_os = "android")]
 mod android_subtitles;
 #[cfg(target_os = "android")]

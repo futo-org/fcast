@@ -72,7 +72,7 @@ fn probe_version() -> String {
     }
 }
 
-/// Vulkan when an adapter enumerates, unless an earlier launch died on it
+/// Vulkan when a usable adapter enumerates, unless an earlier launch died on it
 /// before its first frame. A buggy driver fails anywhere from instance
 /// creation to the first pipeline, as an error or a SIGSEGV, and the one test
 /// that catches both is the launch itself: the probe file reads `pending`
@@ -91,7 +91,10 @@ fn choose_renderer(files_dir: Option<&Path>) -> Renderer {
         _ => {}
     }
     let Some(probe) = files_dir.map(|dir| dir.join(RENDERER_PROBE)) else {
-        return if has_vulkan_adapter() { Renderer::Vulkan } else { Renderer::Gles };
+        return match vulkan_adapter() {
+            rcore::VulkanAdapter::Usable => Renderer::Vulkan,
+            rcore::VulkanAdapter::Missing | rcore::VulkanAdapter::Denied(_) => Renderer::Gles,
+        };
     };
     let record = std::fs::read_to_string(&probe).unwrap_or_default();
     let record = record.trim();
@@ -109,10 +112,18 @@ fn choose_renderer(files_dir: Option<&Path>) -> Renderer {
     // enumeration took the process with no record behind, and every launch died the
     // same way.
     write_probe(&probe, "pending");
-    if !has_vulkan_adapter() {
-        // No Vulkan to blame, and nothing to carry over.
-        let _ = std::fs::remove_file(&probe);
-        return Renderer::Gles;
+    match vulkan_adapter() {
+        rcore::VulkanAdapter::Usable => {}
+        rcore::VulkanAdapter::Missing => {
+            // No Vulkan to blame, and nothing to carry over.
+            let _ = std::fs::remove_file(&probe);
+            return Renderer::Gles;
+        }
+        rcore::VulkanAdapter::Denied(name) => {
+            warn!(adapter = %name, "Vulkan driver is on the deny list, rendering with GLES");
+            let _ = std::fs::remove_file(&probe);
+            return Renderer::Gles;
+        }
     }
     rcore::android_on_first_frame(move || write_probe(&probe, "ok"));
     Renderer::Vulkan
@@ -172,7 +183,7 @@ fn renderer_prop() -> Option<String> {
     (!value.is_empty()).then(|| String::from_utf8_lossy(value).into_owned())
 }
 
-fn has_vulkan_adapter() -> bool {
+fn vulkan_adapter() -> rcore::VulkanAdapter {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -180,11 +191,22 @@ fn has_vulkan_adapter() -> bool {
     let mut enumerate = std::pin::pin!(instance.enumerate_adapters(wgpu::Backends::VULKAN));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     match enumerate.as_mut().poll(&mut cx) {
-        std::task::Poll::Ready(adapters) => adapters
-            .iter()
-            .any(|a| a.get_info().device_type != wgpu::DeviceType::Cpu),
+        std::task::Poll::Ready(adapters) => {
+            let summaries: Vec<_> = adapters
+                .iter()
+                .map(|adapter| {
+                    let info = adapter.get_info();
+                    rcore::AdapterSummary {
+                        vendor: info.vendor,
+                        hardware: info.device_type != wgpu::DeviceType::Cpu,
+                        name: info.name,
+                    }
+                })
+                .collect();
+            rcore::classify_vulkan_adapters(&summaries)
+        }
         // native enumeration is synchronous, keep the default if that changes
-        std::task::Poll::Pending => true,
+        std::task::Poll::Pending => rcore::VulkanAdapter::Usable,
     }
 }
 
