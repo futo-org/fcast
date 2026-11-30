@@ -72,19 +72,20 @@ fn probe_version() -> String {
     }
 }
 
-/// Vulkan when a usable adapter enumerates, unless an earlier launch died on it
-/// before its first frame. A buggy driver fails anywhere from instance
-/// creation to the first pipeline, as an error or a SIGSEGV, and the one test
-/// that catches both is the launch itself: the probe file reads `pending`
-/// from before the adapter check until the first frame lands, so `pending`
-/// found at launch means the previous attempt never painted and GLES is used
-/// from then on. Per installed build, so a death of another cause before the
-/// first frame costs Vulkan until the next update, not forever.
-/// `debug.fcast.renderer` (gles or vulkan) overrides it all.
+/// Vulkan when a usable adapter enumerates, unless an earlier launch died on
+/// it before a graphics context's first frame. A buggy driver fails anywhere
+/// from instance creation to the first submit, as an error or a SIGSEGV, and
+/// the one test that catches both is the run itself: the probe file reads
+/// `pending` from before the adapter check until the first frame lands, and
+/// again from each later context's setup (a resume builds a fresh device)
+/// until that one draws. `pending` found at launch means a context never
+/// painted and GLES is used from then on. Per installed build, so a death of
+/// another cause in that window costs Vulkan until the next update, not
+/// forever. `debug.fcast.renderer` (gles or vulkan) overrides it all.
 fn choose_renderer(files_dir: Option<&Path>) -> Renderer {
-    // A Vulkan attempt that failed in this process left its hook behind, and
-    // the GLES frame of this launch would record Vulkan as working.
-    rcore::android_forget_first_frame();
+    // A Vulkan attempt that failed in this process left its probe behind, and
+    // the GLES frames of this launch would record Vulkan as working.
+    rcore::android_clear_render_probe();
     match renderer_prop().as_deref() {
         Some("gles") => return Renderer::Gles,
         Some("vulkan") => return Renderer::Vulkan,
@@ -102,7 +103,9 @@ fn choose_renderer(files_dir: Option<&Path>) -> Renderer {
     match state {
         "gles" if version == probe_version() => return Renderer::Gles,
         "pending" => {
-            warn!("the last launch died on Vulkan before its first frame, rendering with GLES");
+            warn!(
+                "a Vulkan context of the last run died before its first frame, rendering with GLES"
+            );
             write_probe(&probe, "gles");
             return Renderer::Gles;
         }
@@ -125,7 +128,11 @@ fn choose_renderer(files_dir: Option<&Path>) -> Renderer {
             return Renderer::Gles;
         }
     }
-    rcore::android_on_first_frame(move || write_probe(&probe, "ok"));
+    let armed = probe.clone();
+    rcore::android_set_render_probe(rcore::RenderProbe {
+        arm: Box::new(move || write_probe(&armed, "pending")),
+        settle: Box::new(move || write_probe(&probe, "ok")),
+    });
     Renderer::Vulkan
 }
 

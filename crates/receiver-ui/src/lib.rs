@@ -636,24 +636,47 @@ fn notify_core_android_window(event: receiver_core::message::AndroidWindow) {
     }
 }
 
-/// Runs once, on the first frame a UI renders. The renderer probe in
-/// receiver-android marks its backend as working here: a frame on screen is
-/// the one proof a driver got through device, pipeline and present.
+/// The renderer probe's two edges, from receiver-android. `arm` runs as each
+/// graphics context comes up, before its first submit, `settle` on that
+/// context's first frame. Every context, not only the launch's: a resume
+/// builds a fresh device after TerminateWindow and a driver can die there.
 #[cfg(target_os = "android")]
-static ANDROID_FIRST_FRAME: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
-    std::sync::Mutex::new(None);
-
-/// Registers the first-frame hook, replacing an unfired one.
-#[cfg(target_os = "android")]
-pub fn android_on_first_frame(f: impl FnOnce() + Send + 'static) {
-    *ANDROID_FIRST_FRAME.lock().unwrap() = Some(Box::new(f));
+pub struct RenderProbe {
+    pub arm: Box<dyn Fn() + Send>,
+    pub settle: Box<dyn Fn() + Send>,
 }
 
-/// Drops an unfired first-frame hook. One left by a UI that never painted
-/// would fire on the next UI's first frame.
 #[cfg(target_os = "android")]
-pub fn android_forget_first_frame() {
-    *ANDROID_FIRST_FRAME.lock().unwrap() = None;
+static ANDROID_RENDER_PROBE: std::sync::Mutex<Option<RenderProbe>> = std::sync::Mutex::new(None);
+
+/// Installs the renderer probe, replacing an earlier one.
+#[cfg(target_os = "android")]
+pub fn android_set_render_probe(probe: RenderProbe) {
+    *ANDROID_RENDER_PROBE.lock().unwrap() = Some(probe);
+}
+
+/// Drops the renderer probe. A GLES launch must not record its frames as
+/// Vulkan's.
+#[cfg(target_os = "android")]
+pub fn android_clear_render_probe() {
+    *ANDROID_RENDER_PROBE.lock().unwrap() = None;
+}
+
+#[cfg(target_os = "android")]
+fn render_probe_step(
+    edge: android_renderer_probe::ProbeEdge,
+    state: &slint::RenderingState,
+) -> android_renderer_probe::ProbeEdge {
+    let (next, write) = android_renderer_probe::probe_step(edge, state);
+    if let Some(write) = write
+        && let Some(probe) = ANDROID_RENDER_PROBE.lock().unwrap().as_ref()
+    {
+        match write {
+            android_renderer_probe::ProbeWrite::Arm => (probe.arm)(),
+            android_renderer_probe::ProbeWrite::Settle => (probe.settle)(),
+        }
+    }
+    next
 }
 
 /// `_exit`, not `exit`: static destructors run under MediaCodec threads still
@@ -824,12 +847,14 @@ fn attach_ui(android_app: &slint::android::AndroidApp, core: &AndroidCore) -> Re
     // instead of a timer, see SplashActivity.retire.
     {
         let mut reported = false;
+        let mut probe_edge = android_renderer_probe::ProbeEdge::Settled;
         // a new UI's first frame is a fresh surface's too
         ui.global::<Bridge>().set_fresh_surface(true);
         WINDOW_DRAWN.store(false, std::sync::atomic::Ordering::Relaxed);
         DRAWN_REPORTED.store(false, std::sync::atomic::Ordering::Relaxed);
         let ui_weak = ui.as_weak();
         let notifier = ui.window().set_rendering_notifier(move |state, _| {
+            probe_edge = render_probe_step(probe_edge, &state);
             if let Some(ui) = ui_weak.upgrade() {
                 use std::sync::atomic::Ordering;
                 if matches!(state, slint::RenderingState::RenderingTeardown) {
@@ -852,9 +877,6 @@ fn attach_ui(android_app: &slint::android::AndroidApp, core: &AndroidCore) -> Re
                 env.call_method(activity, "onReceiverPainted", "()V", &[])
                     .map(drop)
             });
-            if let Some(hook) = ANDROID_FIRST_FRAME.lock().unwrap().take() {
-                hook();
-            }
         });
         if let Err(err) = notifier {
             tracing::warn!(?err, "no rendering notifier, the splash retires on its backstop");
