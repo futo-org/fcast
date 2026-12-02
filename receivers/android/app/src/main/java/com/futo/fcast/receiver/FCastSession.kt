@@ -285,7 +285,7 @@ class FCastSession(
                     if (!this._sentInitialMessage && this.protocolVersion >= 3) {
                         this.send(
                             Opcode.Initial, InitialReceiverMessage(
-                                DiscoveryService.getServiceName(),
+                                DiscoveryService.getServiceName(_service),
                                 NetworkService.cache.appName,
                                 NetworkService.cache.appVersion,
                                 NetworkService.getPlayMessage(),
