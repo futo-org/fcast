@@ -2227,7 +2227,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-receiver"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "anyhow",
  "enable-ansi-support",
@@ -8582,7 +8582,7 @@ dependencies = [
 
 [[package]]
 name = "receiver-android"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "android_logger",
  "jni 0.21.1",
@@ -8598,7 +8598,7 @@ dependencies = [
 
 [[package]]
 name = "receiver-core"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "aes",
  "alac",
@@ -8695,7 +8695,7 @@ dependencies = [
 
 [[package]]
 name = "receiver-ui"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "anyhow",
  "dav1d-sys",
