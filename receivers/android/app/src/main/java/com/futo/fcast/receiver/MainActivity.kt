@@ -122,11 +122,15 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         _player.playWhenReady = false
         _player.pause()
+        // Some players only can serve one stream at a time and stopping the player
+        // releases this stream so another stream can take over
+        _player.stop()
     }
 
     @OptIn(UnstableApi::class)
     override fun onResume() {
         super.onResume()
+        startVideo()
         _player.playWhenReady = true
         _player.play()
 
