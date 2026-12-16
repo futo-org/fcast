@@ -2239,7 +2239,10 @@ impl InnerDevice {
             Command::SetProgressUpdateInterval(interval_millis) => {
                 self.send_progress_update_interval(interval_millis).await?
             }
-            Command::SeekVideo(time) => self.seek(Duration::from_secs_f64(time)).await?,
+            Command::SeekVideo(time) => match seek_target(time) {
+                Some(target) => self.seek(target).await?,
+                None => warn!("Ignoring seek to unrepresentable position {time}"),
+            },
             Command::StopVideo => self.stop_playback().await?,
             Command::PauseVideo => match self.state_machine.variant {
                 StateVariant::V2 | StateVariant::V3 => self.send_empty(Opcode::Pause).await?,
@@ -3161,11 +3164,39 @@ fn wrapped_playlist_index(current: usize, jump: i32, length: usize) -> Option<us
     Some(next as usize)
 }
 
+fn seek_target(time_seconds: f64) -> Option<Duration> {
+    if time_seconds.is_nan() {
+        return None;
+    }
+    Duration::try_from_secs_f64(time_seconds.max(0.0)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use fcast_protocol::bytes::Bytes;
 
     use super::*;
+
+    #[test]
+    fn seek_target_clamps_negative_to_start() {
+        assert_eq!(seek_target(-0.5), Some(Duration::ZERO));
+        assert_eq!(seek_target(-0.0), Some(Duration::ZERO));
+        assert_eq!(seek_target(f64::NEG_INFINITY), Some(Duration::ZERO));
+        assert_eq!(seek_target(f64::MIN), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn seek_target_keeps_valid_positions() {
+        assert_eq!(seek_target(0.0), Some(Duration::ZERO));
+        assert_eq!(seek_target(12.5), Some(Duration::from_millis(12_500)));
+    }
+
+    #[test]
+    fn seek_target_rejects_unrepresentable() {
+        assert_eq!(seek_target(f64::NAN), None);
+        assert_eq!(seek_target(f64::INFINITY), None);
+        assert_eq!(seek_target(f64::MAX), None);
+    }
 
     // --- companion resource serving ---
 
