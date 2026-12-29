@@ -283,7 +283,7 @@ class MainActivity : AppCompatActivity() {
             val hints = mapOf(EncodeHintType.MARGIN to 1)
             val json = Json.encodeToString(
                 FCastNetworkConfig(
-                    "${Build.MANUFACTURER}-${Build.MODEL}", ips, listOf(
+                    DiscoveryService.getServiceName(this), ips, listOf(
                         FCastService(TcpListenerService.PORT, 0)
                     )
                 )

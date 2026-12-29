@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.provider.Settings
 import android.util.Log
 import com.futo.fcast.receiver.models.PROTOCOL_VERSION
 
@@ -16,7 +17,7 @@ class DiscoveryService(private val _context: Context) {
     fun start() {
         if (_nsdManager != null) return
 
-        val serviceName = getServiceName()
+        val serviceName = getServiceName(_context)
         Log.i(TAG, "Discovery service started. Name: $serviceName")
         val listener = DefaultRegistrationListener { failedListener ->
             synchronized(this) {
@@ -91,7 +92,12 @@ class DiscoveryService(private val _context: Context) {
     companion object {
         private const val TAG = "DiscoveryService"
 
-        fun getServiceName(): String {
+        fun getServiceName(context: Context): String {
+            val name = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.trim()
+            if (!name.isNullOrEmpty()) {
+                return "FCast-$name"
+            }
+
             val modelName = if (android.os.Build.MODEL.contains(android.os.Build.MANUFACTURER))
                 android.os.Build.MODEL.removePrefix(android.os.Build.MANUFACTURER).trim()
             else android.os.Build.MODEL
