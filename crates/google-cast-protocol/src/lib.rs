@@ -35,14 +35,143 @@ pub struct Image {
     pub url: String,
 }
 
+/// <https://developers.google.com/cast/docs/media/messages#MovieMediaMetadata>
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct MovieMetadata {
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub studio: Option<String>,
+    pub images: Option<Vec<Image>>,
+    pub release_date: Option<String>,
+}
+
+/// <https://developers.google.com/cast/docs/media/messages#TvShowMediaMetadata>
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct TvShowMetadata {
+    pub series_title: Option<String>,
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    pub images: Option<Vec<Image>>,
+    pub original_airdate: Option<String>,
+}
+
+/// <https://developers.google.com/cast/docs/media/messages#MusicTrackMediaMetadata>
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct MusicTrackMetadata {
+    pub album_name: Option<String>,
+    pub title: Option<String>,
+    pub album_artist: Option<String>,
+    pub artist: Option<String>,
+    pub composer: Option<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub images: Option<Vec<Image>>,
+    pub release_date: Option<String>,
+}
+
+/// <https://developers.google.com/cast/docs/media/messages#PhotoMediaMetadata>
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct PhotoMetadata {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub location: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub creation_date_time: Option<String>,
+    pub images: Option<Vec<Image>>,
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub enum Metadata {
+    /// <https://developers.google.com/cast/docs/media/messages#GenericMediaMetadata>
     Generic {
         title: Option<String>,
         subtitle: Option<String>,
         images: Option<Vec<Image>>,
         release_date: Option<String>,
     },
+    /// <https://developers.google.com/cast/docs/media/messages#MovieMediaMetadata>
+    Movie(Box<MovieMetadata>),
+    /// <https://developers.google.com/cast/docs/media/messages#TvShowMediaMetadata>
+    TvShow(Box<TvShowMetadata>),
+    /// <https://developers.google.com/cast/docs/media/messages#MusicTrackMediaMetadata>
+    MusicTrack(Box<MusicTrackMetadata>),
+    /// <https://developers.google.com/cast/docs/media/messages#PhotoMediaMetadata>
+    Photo(Box<PhotoMetadata>),
+    /// Any other or future `metadataType` value (such as `5` for audiobook
+    /// chapters or `100+` for user-defined metadata), preserved verbatim so
+    /// unknown types never reject playback.
+    Other {
+        metadata_type: u64,
+        fields: serde_json::Map<String, Value>,
+    },
+}
+
+fn insert_opt_str(map: &mut serde_json::Map<String, Value>, key: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        map.insert(key.to_owned(), Value::String(value.to_owned()));
+    }
+}
+
+fn insert_opt_u32(map: &mut serde_json::Map<String, Value>, key: &str, value: Option<u32>) {
+    if let Some(value) = value {
+        map.insert(key.to_owned(), json!(value));
+    }
+}
+
+fn insert_opt_f64<E: ser::Error>(
+    map: &mut serde_json::Map<String, Value>,
+    key: &str,
+    value: Option<f64>,
+) -> Result<(), E> {
+    if let Some(value) = value {
+        let number = serde_json::Number::from_f64(value)
+            .ok_or_else(|| ser::Error::custom(format!("`{key}` must be a finite number")))?;
+        map.insert(key.to_owned(), Value::Number(number));
+    }
+    Ok(())
+}
+
+fn insert_opt_images<E: ser::Error>(
+    map: &mut serde_json::Map<String, Value>,
+    images: Option<&[Image]>,
+) -> Result<(), E> {
+    if let Some(images) = images {
+        let value = serde_json::to_value(images)
+            .map_err(|_| ser::Error::custom("failed to serialize `images`"))?;
+        map.insert("images".to_owned(), value);
+    }
+    Ok(())
+}
+
+fn opt_str(map: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+    map.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn opt_u32(map: &serde_json::Map<String, Value>, key: &str) -> Option<u32> {
+    map.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+}
+
+fn opt_f64(map: &serde_json::Map<String, Value>, key: &str) -> Option<f64> {
+    map.get(key).and_then(Value::as_f64)
+}
+
+fn opt_images<E: de::Error>(map: &serde_json::Map<String, Value>) -> Result<Option<Vec<Image>>, E> {
+    match map.get("images").and_then(Value::as_array) {
+        Some(images) => images
+            .iter()
+            .map(|maybe_image| serde_json::from_value::<Image>(maybe_image.clone()))
+            .collect::<Result<Vec<Image>, serde_json::Error>>()
+            .map(Some)
+            .map_err(|_| de::Error::custom("`images` is not an array of images")),
+        None => Ok(None),
+    }
 }
 
 impl Serialize for Metadata {
@@ -50,6 +179,7 @@ impl Serialize for Metadata {
     where
         S: serde::Serializer,
     {
+        let mut map = serde_json::Map::new();
         match self {
             Metadata::Generic {
                 title,
@@ -57,40 +187,71 @@ impl Serialize for Metadata {
                 images,
                 release_date,
             } => {
-                let mut map = serde_json::Map::new();
                 map.insert("metadataType".to_owned(), json!(0u64));
-                map.insert(
-                    "title".to_owned(),
-                    match title {
-                        Some(t) => Value::String(t.to_owned()),
-                        None => Value::Null,
-                    },
+                insert_opt_str(&mut map, "title", title.as_deref());
+                insert_opt_str(&mut map, "subtitle", subtitle.as_deref());
+                insert_opt_images(&mut map, images.as_deref())?;
+                insert_opt_str(&mut map, "releaseDate", release_date.as_deref());
+            }
+            Metadata::Movie(movie) => {
+                map.insert("metadataType".to_owned(), json!(1u64));
+                insert_opt_str(&mut map, "title", movie.title.as_deref());
+                insert_opt_str(&mut map, "subtitle", movie.subtitle.as_deref());
+                insert_opt_str(&mut map, "studio", movie.studio.as_deref());
+                insert_opt_images(&mut map, movie.images.as_deref())?;
+                insert_opt_str(&mut map, "releaseDate", movie.release_date.as_deref());
+            }
+            Metadata::TvShow(tv_show) => {
+                map.insert("metadataType".to_owned(), json!(2u64));
+                insert_opt_str(&mut map, "seriesTitle", tv_show.series_title.as_deref());
+                insert_opt_str(&mut map, "title", tv_show.title.as_deref());
+                insert_opt_str(&mut map, "subtitle", tv_show.subtitle.as_deref());
+                insert_opt_u32(&mut map, "season", tv_show.season);
+                insert_opt_u32(&mut map, "episode", tv_show.episode);
+                insert_opt_images(&mut map, tv_show.images.as_deref())?;
+                insert_opt_str(
+                    &mut map,
+                    "originalAirdate",
+                    tv_show.original_airdate.as_deref(),
                 );
-                map.insert(
-                    "subtitle".to_owned(),
-                    match subtitle {
-                        Some(s) => Value::String(s.to_owned()),
-                        None => Value::Null,
-                    },
+            }
+            Metadata::MusicTrack(track) => {
+                map.insert("metadataType".to_owned(), json!(3u64));
+                insert_opt_str(&mut map, "albumName", track.album_name.as_deref());
+                insert_opt_str(&mut map, "title", track.title.as_deref());
+                insert_opt_str(&mut map, "albumArtist", track.album_artist.as_deref());
+                insert_opt_str(&mut map, "artist", track.artist.as_deref());
+                insert_opt_str(&mut map, "composer", track.composer.as_deref());
+                insert_opt_u32(&mut map, "trackNumber", track.track_number);
+                insert_opt_u32(&mut map, "discNumber", track.disc_number);
+                insert_opt_images(&mut map, track.images.as_deref())?;
+                insert_opt_str(&mut map, "releaseDate", track.release_date.as_deref());
+            }
+            Metadata::Photo(photo) => {
+                map.insert("metadataType".to_owned(), json!(4u64));
+                insert_opt_str(&mut map, "title", photo.title.as_deref());
+                insert_opt_str(&mut map, "artist", photo.artist.as_deref());
+                insert_opt_str(&mut map, "location", photo.location.as_deref());
+                insert_opt_f64(&mut map, "latitude", photo.latitude)?;
+                insert_opt_f64(&mut map, "longitude", photo.longitude)?;
+                insert_opt_u32(&mut map, "width", photo.width);
+                insert_opt_u32(&mut map, "height", photo.height);
+                insert_opt_str(
+                    &mut map,
+                    "creationDateTime",
+                    photo.creation_date_time.as_deref(),
                 );
-                map.insert(
-                    "images".to_owned(),
-                    match images {
-                        Some(i) => serde_json::to_value(i)
-                            .map_err(|_| ser::Error::custom("failed to serialize `images`"))?,
-                        None => Value::Null,
-                    },
-                );
-                map.insert(
-                    "releaseDate".to_owned(),
-                    match release_date {
-                        Some(r) => Value::String(r.to_owned()),
-                        None => Value::Null,
-                    },
-                );
-                map.serialize(serializer)
+                insert_opt_images(&mut map, photo.images.as_deref())?;
+            }
+            Metadata::Other {
+                metadata_type,
+                fields,
+            } => {
+                map.extend(fields.clone());
+                map.insert("metadataType".to_owned(), json!(metadata_type));
             }
         }
+        map.serialize(serializer)
     }
 }
 
@@ -103,51 +264,59 @@ impl<'de> Deserialize<'de> for Metadata {
 
         let type_ = map
             .remove("metadataType")
-            .ok_or(de::Error::missing_field("metadataType"))?
+            .ok_or_else(|| de::Error::missing_field("metadataType"))?
             .as_u64()
-            .ok_or(de::Error::custom("`metadataType` is not an integer"))?;
-        let rest = Value::Object(map);
+            .ok_or_else(|| de::Error::custom("`metadataType` is not an integer"))?;
 
         match type_ {
-            0 => {
-                let title = match rest.get("title") {
-                    Some(t) => t.as_str().map(|s| s.to_string()),
-                    None => None,
-                };
-                let subtitle = match rest.get("subtitle") {
-                    Some(s) => s.as_str().map(|s| s.to_string()),
-                    None => None,
-                };
-                let images = match rest.get("images") {
-                    Some(i) => match i.as_array() {
-                        Some(images) => Some(
-                            images
-                                .iter()
-                                .map(|maybe_image| {
-                                    serde_json::from_value::<Image>(maybe_image.clone())
-                                })
-                                .collect::<Result<Vec<Image>, serde_json::Error>>()
-                                .map_err(|_| {
-                                    de::Error::custom("`images` is not an array of images")
-                                })?,
-                        ),
-                        None => None,
-                    },
-                    None => None,
-                };
-                let release_date = match rest.get("releaseDate") {
-                    Some(r) => r.as_str().map(|s| s.to_string()),
-                    None => None,
-                };
-
-                Ok(Self::Generic {
-                    title,
-                    subtitle,
-                    images,
-                    release_date,
-                })
-            }
-            _ => Err(de::Error::custom(format!("Unknown metadata type {type_}"))),
+            0 => Ok(Self::Generic {
+                title: opt_str(&map, "title"),
+                subtitle: opt_str(&map, "subtitle"),
+                images: opt_images(&map)?,
+                release_date: opt_str(&map, "releaseDate"),
+            }),
+            1 => Ok(Self::Movie(Box::new(MovieMetadata {
+                title: opt_str(&map, "title"),
+                subtitle: opt_str(&map, "subtitle"),
+                studio: opt_str(&map, "studio"),
+                images: opt_images(&map)?,
+                release_date: opt_str(&map, "releaseDate"),
+            }))),
+            2 => Ok(Self::TvShow(Box::new(TvShowMetadata {
+                series_title: opt_str(&map, "seriesTitle"),
+                title: opt_str(&map, "title").or_else(|| opt_str(&map, "episodeTitle")),
+                subtitle: opt_str(&map, "subtitle"),
+                season: opt_u32(&map, "season").or_else(|| opt_u32(&map, "seasonNumber")),
+                episode: opt_u32(&map, "episode").or_else(|| opt_u32(&map, "episodeNumber")),
+                images: opt_images(&map)?,
+                original_airdate: opt_str(&map, "originalAirdate"),
+            }))),
+            3 => Ok(Self::MusicTrack(Box::new(MusicTrackMetadata {
+                album_name: opt_str(&map, "albumName"),
+                title: opt_str(&map, "title"),
+                album_artist: opt_str(&map, "albumArtist"),
+                artist: opt_str(&map, "artist"),
+                composer: opt_str(&map, "composer"),
+                track_number: opt_u32(&map, "trackNumber"),
+                disc_number: opt_u32(&map, "discNumber"),
+                images: opt_images(&map)?,
+                release_date: opt_str(&map, "releaseDate"),
+            }))),
+            4 => Ok(Self::Photo(Box::new(PhotoMetadata {
+                title: opt_str(&map, "title"),
+                artist: opt_str(&map, "artist"),
+                location: opt_str(&map, "location"),
+                latitude: opt_f64(&map, "latitude"),
+                longitude: opt_f64(&map, "longitude"),
+                width: opt_u32(&map, "width"),
+                height: opt_u32(&map, "height"),
+                creation_date_time: opt_str(&map, "creationDateTime"),
+                images: opt_images(&map)?,
+            }))),
+            metadata_type => Ok(Self::Other {
+                metadata_type,
+                fields: map,
+            }),
         }
     }
 }
@@ -705,5 +874,337 @@ mod tests {
             serde_json::from_str::<Metadata>(&serde_json::to_string(&meta).unwrap()).unwrap(),
             meta,
         );
+    }
+
+    #[test]
+    fn load_accepts_all_standard_metadata_types() {
+        // Reproduces futo-org/fcast#160: LOAD messages with metadataType 0..=4
+        // (Generic, Movie, TvShow, MusicTrack, Photo) must all deserialize and
+        // preserve their metadata type when echoed back in MEDIA_STATUS.
+        for metadata_type in 0..=4u64 {
+            let load = format!(
+                r#"{{"type":"LOAD","requestId":1,"media":{{"contentId":"http://10.0.0.2/a.mp3","streamType":"BUFFERED","contentType":"audio/mpeg","metadata":{{"metadataType":{metadata_type},"title":"T"}}}}}}"#
+            );
+            let msg = serde_json::from_str::<namespaces::Media>(&load).unwrap_or_else(|err| {
+                panic!("failed to parse metadataType {metadata_type}: {err}")
+            });
+            let namespaces::Media::Load { media, .. } = msg else {
+                panic!("expected Media::Load");
+            };
+            let meta = media.metadata.clone().expect("metadata must be present");
+            match (metadata_type, &meta) {
+                (0, Metadata::Generic { title, .. }) => assert_eq!(title.as_deref(), Some("T")),
+                (1, Metadata::Movie(m)) => assert_eq!(m.title.as_deref(), Some("T")),
+                (2, Metadata::TvShow(m)) => assert_eq!(m.title.as_deref(), Some("T")),
+                (3, Metadata::MusicTrack(m)) => assert_eq!(m.title.as_deref(), Some("T")),
+                (4, Metadata::Photo(m)) => assert_eq!(m.title.as_deref(), Some("T")),
+                other => panic!("unexpected variant for metadataType {metadata_type}: {other:?}"),
+            }
+
+            // Receiver echoes stored MediaInformation back inside MEDIA_STATUS.
+            let status_msg = namespaces::Media::Status {
+                request_id: 1,
+                status: vec![MediaStatus {
+                    media_session_id: 42,
+                    media: Some(media),
+                    playback_rate: 1.0,
+                    player_state: PlayerState::Playing,
+                    idle_reason: None,
+                    current_time: 0.0,
+                    supported_media_commands: 0b001111,
+                    volume: Volume {
+                        level: Some(1.0),
+                        muted: Some(false),
+                    },
+                }],
+            };
+            let wire = serde_json::to_string(&status_msg).unwrap();
+            let raw: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(
+                raw["status"][0]["media"]["metadata"]["metadataType"],
+                json!(metadata_type)
+            );
+            let reparsed = serde_json::from_str::<namespaces::Media>(&wire).unwrap();
+            let namespaces::Media::Status { status, .. } = reparsed else {
+                panic!("expected Media::Status");
+            };
+            assert_eq!(
+                status[0].media.as_ref().unwrap().metadata.as_ref(),
+                Some(&meta)
+            );
+        }
+    }
+
+    #[test]
+    fn serde_all_standard_metadata_types_round_trip() {
+        let cases = [
+            (
+                0u64,
+                Metadata::Generic {
+                    title: None,
+                    subtitle: None,
+                    images: None,
+                    release_date: None,
+                },
+            ),
+            (1, Metadata::Movie(Box::default())),
+            (
+                1,
+                Metadata::Movie(Box::new(MovieMetadata {
+                    title: Some("Big Buck Bunny".to_owned()),
+                    subtitle: Some("Open Movie".to_owned()),
+                    studio: Some("Blender Foundation".to_owned()),
+                    images: Some(vec![Image {
+                        url: "https://example.com/poster.jpg".to_owned(),
+                    }]),
+                    release_date: Some("2008-04-10".to_owned()),
+                })),
+            ),
+            (2, Metadata::TvShow(Box::default())),
+            (
+                2,
+                Metadata::TvShow(Box::new(TvShowMetadata {
+                    series_title: Some("Example Series".to_owned()),
+                    title: Some("Pilot".to_owned()),
+                    subtitle: Some("Opening episode".to_owned()),
+                    season: Some(1),
+                    episode: Some(2),
+                    images: Some(vec![Image {
+                        url: "https://example.com/ep.jpg".to_owned(),
+                    }]),
+                    original_airdate: Some("2024-09-01".to_owned()),
+                })),
+            ),
+            (3, Metadata::MusicTrack(Box::default())),
+            (
+                3,
+                Metadata::MusicTrack(Box::new(MusicTrackMetadata {
+                    album_name: Some("Discovery".to_owned()),
+                    title: Some("Aerodynamic".to_owned()),
+                    album_artist: Some("Daft Punk".to_owned()),
+                    artist: Some("Daft Punk".to_owned()),
+                    composer: Some("Bangalter / de Homem-Christo".to_owned()),
+                    track_number: Some(2),
+                    disc_number: Some(1),
+                    images: Some(vec![Image {
+                        url: "https://example.com/cover.jpg".to_owned(),
+                    }]),
+                    release_date: Some("2001-03-12".to_owned()),
+                })),
+            ),
+            (4, Metadata::Photo(Box::default())),
+            (
+                4,
+                Metadata::Photo(Box::new(PhotoMetadata {
+                    title: Some("Sunset".to_owned()),
+                    artist: Some("Photographer".to_owned()),
+                    location: Some("Seattle, WA".to_owned()),
+                    latitude: Some(47.6062),
+                    longitude: Some(-122.3321),
+                    width: Some(3840),
+                    height: Some(2160),
+                    creation_date_time: Some("2025-06-01T19:30:00Z".to_owned()),
+                    images: Some(vec![Image {
+                        url: "https://example.com/thumb.jpg".to_owned(),
+                    }]),
+                })),
+            ),
+        ];
+
+        for (expected_type, meta) in cases {
+            let encoded = serde_json::to_string(&meta).unwrap();
+            let raw: Value = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(raw["metadataType"], json!(expected_type));
+            assert_eq!(serde_json::from_str::<Metadata>(&encoded).unwrap(), meta);
+        }
+    }
+
+    #[test]
+    fn vlc_music_track_load_payload_deserializes() {
+        let load = r#"{
+            "type": "LOAD",
+            "requestId": 7,
+            "media": {
+                "contentId": "http://10.0.0.2:8010/stream",
+                "streamType": "BUFFERED",
+                "contentType": "audio/mpeg",
+                "metadata": {
+                    "metadataType": 3,
+                    "title": "Wish You Were Here",
+                    "artist": "Pink Floyd",
+                    "albumName": "Wish You Were Here",
+                    "images": [{"url": "http://10.0.0.2:8010/art.jpg", "width": 500, "height": 500}]
+                }
+            }
+        }"#;
+        let namespaces::Media::Load { media, .. } = serde_json::from_str(load).unwrap() else {
+            panic!("expected Media::Load");
+        };
+        assert_eq!(
+            media.metadata,
+            Some(Metadata::MusicTrack(Box::new(MusicTrackMetadata {
+                album_name: Some("Wish You Were Here".to_owned()),
+                title: Some("Wish You Were Here".to_owned()),
+                artist: Some("Pink Floyd".to_owned()),
+                images: Some(vec![Image {
+                    url: "http://10.0.0.2:8010/art.jpg".to_owned(),
+                }]),
+                ..Default::default()
+            })))
+        );
+    }
+
+    #[test]
+    fn tv_show_accepts_deprecated_field_aliases() {
+        let legacy = r#"{
+            "metadataType": 2,
+            "seriesTitle": "Show",
+            "episodeTitle": "Legacy Title",
+            "seasonNumber": 3,
+            "episodeNumber": 9
+        }"#;
+        assert_eq!(
+            serde_json::from_str::<Metadata>(legacy).unwrap(),
+            Metadata::TvShow(Box::new(TvShowMetadata {
+                series_title: Some("Show".to_owned()),
+                title: Some("Legacy Title".to_owned()),
+                season: Some(3),
+                episode: Some(9),
+                ..Default::default()
+            }))
+        );
+
+        let canonical_wins = r#"{
+            "metadataType": 2,
+            "title": "Canonical Title",
+            "episodeTitle": "Legacy Title",
+            "season": 4,
+            "seasonNumber": 3,
+            "episode": 10,
+            "episodeNumber": 9
+        }"#;
+        assert_eq!(
+            serde_json::from_str::<Metadata>(canonical_wins).unwrap(),
+            Metadata::TvShow(Box::new(TvShowMetadata {
+                title: Some("Canonical Title".to_owned()),
+                season: Some(4),
+                episode: Some(10),
+                ..Default::default()
+            }))
+        );
+    }
+
+    #[test]
+    fn load_accepts_unknown_metadata_type_and_extra_fields() {
+        // AudiobookChapter (type 5) and User (type 100) preserve type and fields verbatim.
+        for (expected_type, load) in [
+            (
+                5u64,
+                r#"{"type":"LOAD","requestId":2,"media":{"contentId":"http://10.0.0.2/book.m4b","streamType":"BUFFERED","contentType":"audio/mp4","metadata":{"metadataType":5,"bookTitle":"Dune","chapterTitle":"Chapter 1","chapterNumber":1}}}"#,
+            ),
+            (
+                100u64,
+                r#"{"type":"LOAD","requestId":3,"media":{"contentId":"http://10.0.0.2/custom.mp4","streamType":"BUFFERED","contentType":"video/mp4","metadata":{"metadataType":100,"customField":"value","nested":{"k":42}}}}"#,
+            ),
+        ] {
+            let namespaces::Media::Load { media, .. } = serde_json::from_str(load).unwrap() else {
+                panic!("expected Media::Load");
+            };
+            let meta = media.metadata.expect("metadata must be present");
+            match &meta {
+                Metadata::Other {
+                    metadata_type,
+                    fields,
+                } => {
+                    assert_eq!(*metadata_type, expected_type);
+                    assert!(!fields.contains_key("metadataType"));
+                    assert!(!fields.is_empty());
+                }
+                other => panic!("expected Metadata::Other, got {other:?}"),
+            }
+            let encoded = serde_json::to_string(&meta).unwrap();
+            assert_eq!(serde_json::from_str::<Metadata>(&encoded).unwrap(), meta);
+        }
+
+        // Metadata::Other always serializes its own `metadata_type` even if `fields`
+        // contains a stale `metadataType` key.
+        let mut stale_fields = serde_json::Map::new();
+        stale_fields.insert("metadataType".to_owned(), json!(0u64));
+        stale_fields.insert("custom".to_owned(), json!("ok"));
+        let other = Metadata::Other {
+            metadata_type: 100,
+            fields: stale_fields,
+        };
+        let other_json: Value =
+            serde_json::from_str(&serde_json::to_string(&other).unwrap()).unwrap();
+        assert_eq!(other_json["metadataType"], json!(100));
+        assert_eq!(other_json["custom"], json!("ok"));
+
+        // Explicit null optional fields on Generic (e.g., from older FCast senders) still parse.
+        let generic_with_nulls =
+            r#"{"metadataType":0,"title":null,"subtitle":null,"images":null,"releaseDate":null}"#;
+        assert_eq!(
+            serde_json::from_str::<Metadata>(generic_with_nulls).unwrap(),
+            Metadata::Generic {
+                title: None,
+                subtitle: None,
+                images: None,
+                release_date: None,
+            }
+        );
+
+        // Standard typed variants tolerate extra/deprecated and explicit null fields.
+        let movie_with_extras = r#"{
+            "type": "LOAD",
+            "requestId": 4,
+            "media": {
+                "contentId": "http://10.0.0.2/movie.mp4",
+                "streamType": "BUFFERED",
+                "contentType": "video/mp4",
+                "metadata": {
+                    "metadataType": 1,
+                    "title": "Film",
+                    "subtitle": null,
+                    "studio": "Studio",
+                    "images": null,
+                    "releaseDate": null,
+                    "releaseYear": 2024,
+                    "contentRating": "PG-13",
+                    "extraFlag": true
+                }
+            }
+        }"#;
+        let namespaces::Media::Load { media, .. } =
+            serde_json::from_str(movie_with_extras).unwrap()
+        else {
+            panic!("expected Media::Load");
+        };
+        assert_eq!(
+            media.metadata,
+            Some(Metadata::Movie(Box::new(MovieMetadata {
+                title: Some("Film".to_owned()),
+                studio: Some("Studio".to_owned()),
+                ..Default::default()
+            })))
+        );
+    }
+
+    #[test]
+    fn metadata_rejects_invalid_type_images_and_non_finite_coordinates() {
+        assert!(serde_json::from_str::<Metadata>(r#"{}"#).is_err());
+        assert!(serde_json::from_str::<Metadata>(r#"{"metadataType":"MOVIE"}"#).is_err());
+        assert!(serde_json::from_str::<Metadata>(r#"{"metadataType":-1}"#).is_err());
+        assert!(serde_json::from_str::<Metadata>(r#"{"metadataType":null}"#).is_err());
+        assert!(
+            serde_json::from_str::<Metadata>(r#"{"metadataType":3,"images":[{"width":100}]}"#)
+                .is_err()
+        );
+
+        let non_finite_photo = Metadata::Photo(Box::new(PhotoMetadata {
+            latitude: Some(f64::NAN),
+            longitude: Some(f64::INFINITY),
+            ..Default::default()
+        }));
+        assert!(serde_json::to_string(&non_finite_photo).is_err());
     }
 }
